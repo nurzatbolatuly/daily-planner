@@ -5,12 +5,12 @@ import { FieldLabel } from "../../../components/FieldLabel";
 import { Ico } from "../../../components/Ico";
 import { newId } from "../../../utils/id";
 import { fmtAmtAuto } from "../../../utils/format";
-import { billItemsTotal, billItemsProgress } from "../../../utils/billItems";
+import { billItemsProgress } from "../../../utils/billItems";
 import { fieldInput, hintText } from "./sharedUi";
 
 // «Состав» ежемесячного платежа (v42): несколько мелких трат, объединённых в одну строку.
 //   items: [{ id, name, amount (строка ввода) }] — контролируется родителем (BillFormPage).
-//   Итог считает родитель через billItemsTotal — здесь только ввод и подсказка.
+//   Итог считает родитель через billItemsTotal — здесь только ввод и предупреждение о позициях без суммы.
 export function BillItemsEditor({ items, onChange, sym }) {
   const [focusId, setFocusId] = useState(null);
   const patch = (id, p) => onChange(items.map(i => (i.id === id ? { ...i, ...p } : i)));
@@ -20,7 +20,6 @@ export function BillItemsEditor({ items, onChange, sym }) {
     onChange([...items, { id, name: "", amount: "" }]);
   };
 
-  const total = billItemsTotal(items);
   const { sum, missing } = billItemsProgress(items);
 
   return (
@@ -44,13 +43,12 @@ export function BillItemsEditor({ items, onChange, sym }) {
         style={{ display:"block", background:"none", border:"none", padding:"6px 0", color:C.green, fontSize:13, fontWeight:600, cursor:"pointer" }}>
         ＋ Позиция
       </button>
-      <p style={{ ...hintText, margin:"4px 0 0" }}>
-        {items.length === 0
-          ? "Объединяете несколько мелких трат в один платёж? Перечислите их — состав будет виден в списке и в истории."
-          : total != null
-            ? `Сумма платежа считается из позиций: ${sym}${fmtAmtAuto(total)}`
-            : `Указано ${sym}${fmtAmtAuto(sum)}, без суммы: ${missing} — итог введите выше вручную.`}
-      </p>
+      {/* Подсказка только когда без неё не понять, что делать: у части позиций нет суммы. */}
+      {missing > 0 && (
+        <p style={{ ...hintText, margin:"4px 0 0" }}>
+          Указано {sym}{fmtAmtAuto(sum)}, без суммы: {missing} — итог введите выше вручную.
+        </p>
+      )}
     </div>
   );
 }

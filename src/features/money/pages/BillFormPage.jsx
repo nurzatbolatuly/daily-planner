@@ -92,11 +92,6 @@ export function BillFormPage({ onBack, edit, recurring = [], loans = [] }) {
     <div style={{ minHeight:"calc(100dvh - var(--app-header-h))", background:C.monBg, color:"#fff", display:"flex", flexDirection:"column" }}>
       <PageHeader title={edit ? "Редактировать платёж" : "Добавить платёж"} onBack={() => onBack(false)}/>
       <div style={{ flex:1, overflowY:"auto", padding:"16px 16px 100px" }}>
-        {/* Аренду, которую платите целиком, а соседи возвращают, вести здесь нельзя: в «Платежи»
-            ушла бы полная сумма. Её место — покупка в квартире (docs/shared-expenses.md §5.17). */}
-        <p style={{ margin:"0 0 16px", padding:"10px 12px", borderRadius:12, background:"rgba(96,165,250,0.08)", fontSize:12, color:C.mid, lineHeight:1.4 }}>
-          Платите за всех, а соседи возвращают? Ведите это в «Общих расходах» (группа Tricount) — иначе в расходы попадёт вся сумма, а не ваша доля.
-        </p>
         <FieldLabel error={errors.name}>Название</FieldLabel>
         <input
           value={name}
@@ -144,10 +139,6 @@ export function BillFormPage({ onBack, edit, recurring = [], loans = [] }) {
             style={{ width:"100%", background:"none", border:"none", borderBottom:`1px solid ${C.border}`, outline:"none", color: startDate ? "#fff" : C.dim, fontSize:22, fontWeight:600, padding:"4px 0", textAlign:"left", cursor:"pointer" }}>
             {startDate ? fmtDateShort(startDate) : "Не указана"}
           </button>
-          <p style={{ margin:"6px 0 0", fontSize:12, color:C.dim, lineHeight:1.4 }}>
-            Если платёж ещё не начался (например, первый взнос в следующем месяце) — не будет
-            считаться неоплаченным до этой даты.
-          </p>
           {startDate && (
             <button onClick={() => setStartDate("")}
               style={{ marginTop:6, background:"none", border:"none", color:C.dim, fontSize:12, textDecoration:"underline", cursor:"pointer", padding:0 }}>
@@ -158,9 +149,6 @@ export function BillFormPage({ onBack, edit, recurring = [], loans = [] }) {
 
         <div style={{ padding:"14px 16px", borderRadius:12, background:C.monCard, marginBottom:24 }}>
           <Toggle value={active} onChange={setActive} label="Активен"/>
-          <p style={{ margin:"8px 0 0", fontSize:12, color:C.dim, lineHeight:1.4 }}>
-            Отключённый платёж не показывается в списке и не учитывается в общей сумме, но история сохраняется.
-          </p>
         </div>
 
         {saveError && <p style={{ color:C.errorLight, fontSize:13, textAlign:"center", marginBottom:8 }}>{saveError}</p>}
