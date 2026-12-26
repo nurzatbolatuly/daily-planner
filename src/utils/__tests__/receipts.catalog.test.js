@@ -1,7 +1,8 @@
 import fs from "fs";
 import path from "path";
 import { parseLinkPayload, parsePdfReceipt, parseReceiptLink } from "../receipts";
-import { planReceipt, planItemStatus, priceEntryOf, searchProducts, rawMatchKey, categoriesByKind } from "../receipts/catalogMatch";
+import { planReceipt, planItemStatus, priceEntryOf, searchProducts, rawMatchKey, categoriesByKind, findProductByName, productNameKey } from "../receipts/catalogMatch";
+import { makeItem } from "../receipts/normalize";
 import { buildReceiptSave } from "../receipts/receiptSave";
 
 // Этап 5 (docs/receipts.md §7): позиции чека → товары и цены каталога.
@@ -105,7 +106,47 @@ describe("между магазинами", () => {
     const link = { id: "l1", product_id: "p-luk", source: "Арбуз", match_key: rawMatchKey("Лук репчатый, кг") };
     const products = [{ id: "p-luk", name: "Лук репчатый", name_confirmed: true }];
     expect(planReceipt(arbuz, { products, links: [link] })[idx(arbuz, "Лук")].match).toMatchObject({ productId: "p-luk", via: "link" });
-    expect(planReceipt(arbuz, { products, links: [{ ...link, source: "Small" }] })[idx(arbuz, "Лук")].match.productId).toBeNull();
+    // Ссылка чужого магазина не работает; товар с другим названием — не тот же.
+    const other = [{ id: "p-luk", name: "Лук белый", name_confirmed: true }];
+    expect(planReceipt(arbuz, { products: other, links: [{ ...link, source: "Small" }] })[idx(arbuz, "Лук")].match.productId).toBeNull();
+  });
+});
+
+describe("одно название — один товар во всех магазинах", () => {
+  const receiptOf = (merchant, names, splitName = false) =>
+    ({ merchant, splitName, date: "2026-12-01", items: names.map(name => makeItem({ name, qty: 1, unit: "кг", price: 900, sum: 900 })) });
+  const magnum = receiptOf("Magnum", ["БАНАН кг"]);
+  const smallBanana = receiptOf("Small", ["Банан - Банан - ."], true);
+
+  test("название КАПСОМ приводится к обычному", () => {
+    expect(planReceipt(magnum, EMPTY)[0].description).toMatchObject({ name: "Банан", kind: "Банан" });
+  });
+
+  test("«Банан» из Small находит «Банан» из Magnum — цена второго магазина в тот же товар", () => {
+    const first = buildReceiptSave("tx-1", magnum, { plan: planReceipt(magnum, EMPTY) });
+    const plan = planReceipt(smallBanana, catalogAfter(first));
+    expect(plan[0].match).toMatchObject({ productId: first.products[0].id, via: "name" });
+    const second = buildReceiptSave("tx-2", smallBanana, { plan });
+    expect(second.products).toHaveLength(0);
+    expect(second.entries[0]).toMatchObject({ product_id: first.products[0].id, source: "Small" });
+    expect(second.links[0]).toMatchObject({ product_id: first.products[0].id, source: "Small" });
+  });
+
+  test("регистр, ё и кавычки не важны; подтверждённый — первым", () => {
+    const products = [
+      { id: "a", name: "БАНАН", name_confirmed: false },
+      { id: "b", name: "банан", name_confirmed: true },
+    ];
+    expect(findProductByName(products, "Банан")?.id).toBe("b");
+    expect(productNameKey("Творог «Иртыш» 5%")).toBe(productNameKey("творог \"иртыш\" 5%"));
+    expect(productNameKey("Ёжик")).toBe(productNameKey("ежик"));
+  });
+
+  test("две строки с одним названием в чеке — один новый товар", () => {
+    const r = receiptOf("Magnum", ["БАНАН кг", "Банан кг"]);
+    const p = buildReceiptSave("tx-1", r, { plan: planReceipt(r, EMPTY) });
+    expect(p.products).toHaveLength(1);
+    expect(new Set(p.items.map(i => i.product_id)).size).toBe(1);
   });
 });
 

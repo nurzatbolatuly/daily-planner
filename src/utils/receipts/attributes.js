@@ -147,9 +147,16 @@ export function tidyBrand(brand) {
 
 const capitalize = s => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
+// Название КАПСОМ (Magnum: «БАНАН», «ТАБАН БАЛЫҚ…») → «Банан»: в каталоге одно написание на всех
+// магазинах. Текст с хотя бы одной строчной буквой не трогаем — там регистр осмысленный.
+const HAS_UPPER = /[A-ZА-ЯЁӘҒҚҢӨҰҮҺІ]/u;
+const HAS_LOWER = /[a-zа-яёәғқңөұүһі]/u;
+export const unshout = s => (s && HAS_UPPER.test(s) && !HAS_LOWER.test(s) ? capitalize(s.toLowerCase()) : s);
+
 // Вид — многословный из словаря (с вариантами написания) или первое слово.
 // → { kind, core } — core: название без бренда/признаков, начинается с вида.
-export function findKind(text) {
+export function findKind(rawText) {
+  const text = unshout(rawText);
   const lower = text.toLowerCase();
   for (const { kind, match } of RECEIPT_KINDS) {
     const alias = match.find(a => lower === a || lower.startsWith(`${a} `));

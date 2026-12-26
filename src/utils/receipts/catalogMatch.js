@@ -15,8 +15,22 @@ export const productPack = p => (p?.pack_unit ? { qty: Number(p.pack_qty), unit:
 const samePack = (a, b) => !!a && !!b && Number(a.qty) === Number(b.qty) && a.unit === b.unit;
 const same = (a, b) => cleanText(a).toLowerCase() === cleanText(b).toLowerCase();
 
-// Порядок §7.3: GTIN → NTIN → ссылка «строка чека» → все 4 признака у ПОДТВЕРЖДЁННОГО товара.
-// Частичное совпадение признаков не считается: ложное слияние двух товаров хуже дубля.
+// Ключ названия товара: «Банан», «БАНАН», «банан» — один товар; ё = е, кавычки бренда не важны.
+export const productNameKey = name =>
+  cleanText(String(name ?? "").toLowerCase().replace(/ё/g, "е").replace(/[«»"']/g, " "));
+
+// Товар каталога с таким же названием (в любом магазине): подтверждённый — первым.
+export function findProductByName(products, name) {
+  const key = productNameKey(name);
+  if (!key) return null;
+  const hits = products.filter(p => productNameKey(p.name) === key);
+  return hits.find(p => p.name_confirmed) || hits[0] || null;
+}
+
+// Порядок §7.3: GTIN → NTIN → ссылка «строка чека» → все 4 признака у ПОДТВЕРЖДЁННОГО товара →
+// то же название (без регистра) — так «Банан» из Small находит «Банан» из Magnum, и цена второго
+// магазина ложится в тот же товар. Частичное совпадение признаков не считается: ложное слияние
+// двух товаров хуже дубля, а одинаковое название включает вид, бренд, вариант и фасовку.
 // → { productId, via, productName } | { productId: null, via: null }
 export function matchItem(item, description, merchant, { products = [], links = [] }) {
   const found = (p, via) => ({ productId: p.id, via, productName: p.name, confirmed: !!p.name_confirmed, categoryId: p.category_id || null });
@@ -34,6 +48,8 @@ export function matchItem(item, description, merchant, { products = [], links = 
       && same(p.variant, d.variant) && samePack(productPack(p), d.pack));
     if (byAttrs) return found(byAttrs, "attributes");
   }
+  const byName = findProductByName(products, d.name);
+  if (byName) return found(byName, "name");
   return { productId: null, via: null };
 }
 

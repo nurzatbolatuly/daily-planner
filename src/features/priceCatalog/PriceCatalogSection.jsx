@@ -40,8 +40,8 @@ export function PriceCatalogSection({ onBack }) {
           />
         );
       },
-      addProduct: () => <ProductFormPage categories={data.categories} attributesSupported={data.attributesSupported} onBack={goBack}/>,
-      editProduct: (d) => <ProductFormPage categories={data.categories} attributesSupported={data.attributesSupported} edit={d} onBack={goBack} onDelete={goToRoot}/>,
+      addProduct: () => <ProductFormPage categories={data.categories} products={data.products} attributesSupported={data.attributesSupported} onBack={goBack} onOpenProduct={p => navigate("product", p)}/>,
+      editProduct: (d) => <ProductFormPage categories={data.categories} products={data.products} attributesSupported={data.attributesSupported} edit={d} onBack={goBack} onDelete={goToRoot}/>,
       addEntry: (d) => <PriceEntryFormPage product={d.product} sources={sources} prefillSource={d.source} onBack={goBack}/>,
       editEntry: (d) => <PriceEntryFormPage product={d.product} sources={sources} edit={d.entry} onBack={goBack}/>,
       cats: () => <PriceCatsListPage categories={data.categories} navigate={navigate} onBack={() => goBack(false)}/>,

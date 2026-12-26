@@ -9,6 +9,7 @@ import { CategoryChips } from "../components/CategoryChips";
 import { ConfirmSheet } from "../../../components/ConfirmSheet";
 import { NumInput } from "../../../components/NumInput";
 import { UNITS } from "../utils/priceCatalogUtils";
+import { findProductByName } from "../../../utils/receipts/catalogMatch";
 
 // Признаки товара (docs/receipts.md §7.1): вид — для «Другие варианты», бренд/вариант/фасовка —
 // по ним чек другого магазина без кода узнаёт этот товар. Название — свободное, как раньше.
@@ -19,12 +20,15 @@ const ATTR_FIELDS = [
 ];
 const PACK_UNITS = ["кг", "л", "шт"];   // фасовка — в базовой единице, как в чеках (0.5 кг)
 
-export function ProductFormPage({ categories, edit, attributesSupported = true, onBack, onDelete }) {
+export function ProductFormPage({ categories, products = [], edit, attributesSupported = true, onBack, onDelete, onOpenProduct }) {
   const [name, setName] = useState(edit?.name || "");
   const [categoryId, setCategoryId] = useState(edit?.category_id || "");
   const [attrs, setAttrs] = useState(() => ({ kind: edit?.kind || "", brand: edit?.brand || "", variant: edit?.variant || "" }));
   const [pack, setPack] = useState(() => ({ qty: edit?.pack_qty != null ? String(edit.pack_qty) : "", unit: edit?.pack_unit || "кг" }));
   const [errors, setErrors] = useState({});
+  // Товар с таким же названием (без регистра, ё/е, кавычек) — тот же, что ищут чеки (catalogMatch):
+  // второй такой разделил бы цены одного товара на две карточки.
+  const duplicate = findProductByName(products.filter(p => p.id !== edit?.id), name);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const saveRef = useRef(null);
@@ -49,6 +53,7 @@ export function ProductFormPage({ categories, edit, attributesSupported = true, 
   const save = () => {
     const errs = {};
     if (!name.trim()) errs.name = "Введите название";
+    else if (duplicate) errs.name = "Такой товар уже есть";
     if (!categoryId) errs.category = "Выберите категорию";
     setErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -75,6 +80,17 @@ export function ProductFormPage({ categories, edit, attributesSupported = true, 
             placeholder="Например, Молоко 2.5%"
             style={{ width:"100%", boxSizing:"border-box", background:"rgba(255,255,255,0.06)", border:`1px solid ${errors.name?"rgba(244,67,54,0.5)":C.border}`, borderRadius:12, outline:"none", color:"#fff", fontSize:16, padding:"12px 14px" }}
           />
+          {duplicate && (
+            <p style={{ margin:"6px 0 0", fontSize:12, color: errors.name ? C.errorLight : C.amber, lineHeight:1.4 }}>
+              Такой товар уже есть: «{duplicate.name}».
+              {onOpenProduct && (
+                <button onClick={() => onOpenProduct(duplicate)}
+                  style={{ marginLeft:6, background:"none", border:"none", padding:0, color:C.green, fontSize:12, fontWeight:600, cursor:"pointer", textDecoration:"underline" }}>
+                  Открыть
+                </button>
+              )}
+            </p>
+          )}
         </div>
 
         {attributesSupported && (

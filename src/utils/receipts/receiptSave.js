@@ -1,6 +1,6 @@
 import { newId } from "../id";
 import { describeItem } from "./names";
-import { rawMatchKey, planItemAttrs, planItemName, productFields, priceEntryOf, categoryChosenByUser } from "./catalogMatch";
+import { rawMatchKey, planItemAttrs, planItemName, productFields, priceEntryOf, categoryChosenByUser, productNameKey } from "./catalogMatch";
 
 // Данные для RPC чеков (tables.sql v33–v34, docs/receipts.md §5, §7). Клиент считает, RPC записывает.
 
@@ -12,7 +12,7 @@ export function buildReceiptSave(transactionId, receipt, { plan = null, id = new
   const productUpdates = [];
   const links = new Map();      // match_key → ссылка: строка чека встречается дважды (бедро ×2) — одна
   const entries = new Map();    // одна цена товара на чек: бедро ×2 по ₸1 479/кг — одна запись, не две
-  const created = new Map();    // новый товар один на чек: две строки с одним кодом/именем — один товар
+  const created = new Map();    // новый товар один на чек: две строки с одним кодом/названием — один товар
 
   const items = receipt.items.map((item, position) => {
     const row = {
@@ -34,12 +34,13 @@ export function buildReceiptSave(transactionId, receipt, { plan = null, id = new
         category_id: pi.categoryId || null, category_mode: categoryChosenByUser(pi) ? "set" : "fill",
       });
     } else {
-      const key = item.gtin ? `gtin:${item.gtin}` : item.ntin ? `ntin:${item.ntin}` : rawMatchKey(item.rawName);
+      const fields = productFields(attrs);
+      const key = item.gtin ? `gtin:${item.gtin}` : item.ntin ? `ntin:${item.ntin}` : `name:${productNameKey(fields.name)}`;
       productId = created.get(key);
       if (!productId) {
         productId = newId();
         created.set(key, productId);
-        products.push({ id: productId, category_id: pi.categoryId || null, gtin: item.gtin, ntin: item.ntin, ...productFields(attrs), name_confirmed: !!pi.edits });
+        products.push({ id: productId, category_id: pi.categoryId || null, gtin: item.gtin, ntin: item.ntin, ...fields, name_confirmed: !!pi.edits });
       }
     }
     const matchKey = rawMatchKey(item.rawName);
