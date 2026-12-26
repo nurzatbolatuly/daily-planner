@@ -5,7 +5,7 @@ import { supa, supaRpc, supaUpsert } from "../../../lib/supabase";
 import { newId } from "../../../utils/id";
 import { todayStr, monthKey } from "../../../utils/date";
 import { fmtAmtAuto, fmtM, getSym, round2, ratesFromAccounts, calcTotalBalance, fmtDateShort } from "../../../utils/format";
-import { projectRecurringItems, projectPlanItems, buildDayMap, expenseUntilNextIncome, addMonths } from "../../../utils/cashflowTimeline";
+import { projectRecurringItems, projectPlanItems, buildDayMap, expenseUntilNextIncome, addMonths, nextPlannedOccurrence } from "../../../utils/cashflowTimeline";
 import { annualToMonthlyRate, effectivePayment } from "../../../utils/loan";
 import { useSave } from "../../../hooks/useSave";
 import { PageHeader } from "../../../components/PageHeader";
@@ -19,6 +19,7 @@ import { CashflowRuler } from "../components/CashflowRuler";
 import { AddButton } from "../../../components/AddButton";
 import { billTxNote } from "../../../utils/billItems";
 import { billCategoryId } from "../../../utils/monthlyPayments";
+import { withItemDone } from "../../../utils/planIncome";
 
 const sym = getSym(BASE_CUR);
 
@@ -208,17 +209,13 @@ export function CashflowPage({ accounts = [], expCats = [], incCats = [], system
     onReload();
   };
 
-  const spawnNextPlanned = (table, p) => supaUpsert(table, {
-    id: newId(), name: p.name, amount: p.amount, currency: "KZT", category_id: p.category_id,
-    expected_date: addMonths(p.expected_date, 1), status: "pending", is_recurring: true,
-    transaction_id: null, note: p.note,
-  });
-
-  const markPlanItemDone = (item) => {
-    const plan = item.raw;
-    const newItems = (plan.items || []).map(it => it.id === item.itemId ? { ...it, done: true } : it);
-    return supaUpsert("month_plans", { ...plan, items: newItems });
+  const spawnNextPlanned = (table, p) => {
+    const next = nextPlannedOccurrence(p, table === "planned_incomes" ? plannedIncomes : plannedExpenses, newId);
+    return next ? supaUpsert(table, next) : null;
   };
+
+  // transactionId — статья исполнена транзакцией: её удаление снимет отметку (v44, триггер в БД).
+  const markPlanItemDone = (item, transactionId = null) => supaUpsert("month_plans", withItemDone(item.raw, item.itemId, true, transactionId));
 
   // Отметить кредит оплаченным БЕЗ счёта и БЕЗ транзакции — но, в отличие от recurring/planned,
   // тело/проценты нужно честно пересчитать (иначе remaining_principal разойдётся с графиком),
@@ -283,7 +280,7 @@ export function CashflowPage({ accounts = [], expCats = [], incCats = [], system
       const tx = { id: newId(), type: item.bucket, amount: amt, currency: acc.currency, category_id: fixCatId || item.raw.cat_id, account_id: acc.id, date: todayStr(), note: item.name };
       const newBal = item.bucket === "income" ? round2(acc.balance + amt) : round2(acc.balance - amt);
       await supaRpc("save_tx", { p_tx: tx, p_account_id: acc.id, p_new_balance: newBal });
-      await markPlanItemDone(item);
+      await markPlanItemDone(item, tx.id);
     }
     setFixItem(null);
     onReload();

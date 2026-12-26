@@ -120,3 +120,50 @@ export function buildForgiveEvents({ history, net, amount, rates = {}, personId,
   if (left > 0) rows.push(row(-left, BASE_CUR));
   return rows;
 }
+
+// Долг, который САМ является движением денег по транзакции (одна запись на транзакцию):
+// «взял в долг» (they_paid), «дал в долг» со счёта (lent), возврат (return). Такая транзакция
+// — не доход/расход: у неё нет категории, и в статистику она не попадает.
+export const DEBT_MOVE_TYPES = ["they_paid", "lent", "return"];
+export const debtMoveEventOf = (debtEvents, txId) =>
+  txId ? debtEvents.find(e => e.transaction_id === txId && DEBT_MOVE_TYPES.includes(e.type)) || null : null;
+
+// Сплит расхода при правке транзакции → какие debt_events записать и какие удалить.
+// Доли людей, оставшихся в сплите, ОБНОВЛЯЮТСЯ (тот же id), а не пересоздаются: прощение
+// этой доли (forgive с тем же transaction_id) остаётся в силе. Раньше сплит удалялся и
+// создавался заново, и прощённый долг «возвращался» при любой правке даты или комментария.
+// Прощение не может быть больше новой доли — лишнее срезается с самых поздних записей.
+// others — [{ id: person_id, amount }] (computeSplit), пустой = сплит снят.
+export function splitDebtChanges({ events = [], txId, others = [], currency, date, note, accountId, newId }) {
+  const own = events.filter(e => e.transaction_id === txId);
+  const shares = own.filter(e => e.type === "paid_for_them");
+  const forgives = own.filter(e => e.type === "forgive");
+  const upserts = [];
+  const deleteIds = [];
+  const keep = new Set();
+
+  others.forEach(o => {
+    keep.add(o.id);
+    const [share, ...dupes] = shares.filter(e => e.person_id === o.id);
+    dupes.forEach(e => deleteIds.push(e.id));
+    upserts.push({
+      id: share?.id || newId(), person_id: o.id, type: "paid_for_them", amount: o.amount,
+      currency, date, note, transaction_id: txId, account_id: accountId,
+    });
+    let left = Math.max(round2(o.amount), 0);
+    forgives
+      .filter(e => e.person_id === o.id)
+      .sort((a, b) => a.date.localeCompare(b.date) || String(a.created_at || "").localeCompare(String(b.created_at || "")))
+      .forEach(f => {
+        const amount = Math.min(Math.abs(f.amount), left);
+        left = round2(left - amount);
+        if (amount <= 0) deleteIds.push(f.id);
+        else if (amount !== Math.abs(f.amount) || f.currency !== currency) upserts.push({
+          id: f.id, person_id: f.person_id, type: "forgive", amount: -round2(amount), currency,
+          date: f.date, note: f.note || "", transaction_id: txId, account_id: f.account_id ?? null,
+        });
+      });
+  });
+  [...shares, ...forgives].forEach(e => { if (!keep.has(e.person_id)) deleteIds.push(e.id); });
+  return { upserts, deleteIds };
+}

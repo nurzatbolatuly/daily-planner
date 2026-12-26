@@ -36,6 +36,19 @@ const daysBetweenDates = (a, b) => Math.round((new Date(b) - new Date(a)) / 8640
 
 // Спроецировать recurring-платежи и активные кредиты на каждый месяц диапазона —
 // у них только "день месяца" (day), тут превращается в реальную "YYYY-MM-DD" на каждый месяц.
+// Следующее повторение ожидаемого дохода/расхода (is_recurring) — или null, если оно уже есть.
+// Оплату можно отменить (удалить транзакцию → строка снова pending, v44) и провести ещё раз:
+// без проверки каждая повторная оплата плодила бы дубль следующего месяца.
+export function nextPlannedOccurrence(p, existing = [], newId) {
+  if (!p.is_recurring) return null;
+  const expected_date = addMonths(p.expected_date, 1);
+  if (existing.some(o => o.id !== p.id && o.is_recurring && o.name === p.name && String(o.expected_date) === expected_date)) return null;
+  return {
+    id: newId(), name: p.name, amount: p.amount, currency: "KZT", category_id: p.category_id,
+    expected_date, status: "pending", is_recurring: true, transaction_id: null, note: p.note,
+  };
+}
+
 export function projectRecurringItems(recurring = [], loans = [], rangeStart, rangeEnd) {
   const items = [];
   const startD = new Date(rangeStart + "T12:00:00");

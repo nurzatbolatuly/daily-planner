@@ -33,9 +33,15 @@ export function pendingIncomeItems(monthPlans, { month, categoryId }) {
 }
 
 // Строка month_plans с отметкой статьи; остальные поля — как были (upsert перезаписывает строку).
-export const withItemDone = (plan, itemId, done) => ({
+// transactionId — статью закрыла эта транзакция: её удаление снимет отметку (v44, триггер БД
+// transactions_undo_links). Снятие отметки вручную связь убирает.
+export const withItemDone = (plan, itemId, done, transactionId = null) => ({
   ...plan,
-  items: (plan.items || []).map(it => (it.id === itemId ? { ...it, done } : it)),
+  items: (plan.items || []).map(it => {
+    if (it.id !== itemId) return it;
+    const { transaction_id: _link, ...rest } = it;
+    return done && transactionId ? { ...rest, done, transaction_id: transactionId } : { ...rest, done };
+  }),
 });
 
 // Статьи для копии плана на другой месяц: новые id, отметка «получено/оплачено» сброшена, день
@@ -43,7 +49,7 @@ export const withItemDone = (plan, itemId, done) => ({
 export function itemsForMonth(items = [], targetMonthKey, newId) {
   const [y, m] = targetMonthKey.split("-").map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
-  return items.map(it => ({
+  return items.map(({ transaction_id: _link, ...it }) => ({
     ...it,
     id: newId(),
     done: false,

@@ -28,7 +28,7 @@ export function PlanRowPageMon({ expCats, incCats, accounts = [], onBack, edit, 
   const [planCur, setPlanCur] = useState(edit?.plan_currency || BASE_CUR);
   const planMonthKey = edit?.month || month;
   const [items,   setItems]   = useState(() => {
-    if (edit?.items?.length) return edit.items.map(it => ({ id: it.id || newId(), label: it.label || "", amount: it.amount != null ? String(it.amount) : "", day: dayOf(it.date), done: it.done || false }));
+    if (edit?.items?.length) return edit.items.map(it => ({ id: it.id || newId(), label: it.label || "", amount: it.amount != null ? String(it.amount) : "", day: dayOf(it.date), done: it.done || false, transaction_id: it.transaction_id || null }));
     if (edit?.plan) return [{ id: newId(), label: "", amount: String(edit.plan), day: "", done: false }];
     return [{ id: newId(), label: "", amount: "", day: "", done: false }];
   });
@@ -67,7 +67,7 @@ export function PlanRowPageMon({ expCats, incCats, accounts = [], onBack, edit, 
     // плана (название/сумма/день) не сбрасывала отметку "уже зафиксировано", поставленную с ленты
     // "Денежный поток" (CashflowPage.markPlanItemDone).
     const cleanItems = items
-      .map(it => ({ id: it.id, label: it.label.trim(), amount: parseFloat(it.amount) || 0, date: type === "savings" ? null : dateFromDay(it.day), done: it.done || false }))
+      .map(it => ({ id: it.id, label: it.label.trim(), amount: parseFloat(it.amount) || 0, date: type === "savings" ? null : dateFromDay(it.day), done: it.done || false, ...(it.transaction_id ? { transaction_id: it.transaction_id } : {}) }))
       .filter(it => it.amount > 0);
     const p = {
       id:            edit?.id || newId(),

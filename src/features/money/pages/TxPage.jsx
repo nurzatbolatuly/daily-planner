@@ -7,7 +7,8 @@ import { round2, getPrecision } from "../../../utils/format";
 import { computeSplit } from "../../../utils/splitCalc";
 import { newId } from "../../../utils/id";
 import { supaRpc, supaUpsert, supabase } from "../../../lib/supabase";
-import { BALANCE_ADJUSTMENT_NOTE, SYSTEM_CATEGORIES } from "../../../constants/money";
+import { BALANCE_ADJUSTMENT_NOTE, SYSTEM_CATEGORIES, DEBT_EVENT_TYPES } from "../../../constants/money";
+import { debtMoveEventOf, splitDebtChanges } from "../../../utils/debtLedger";
 import { amountMismatch } from "../../../utils/receipts/receiptView";
 import { Ico } from "../../../components/Ico";
 import { FieldLabel } from "../../../components/FieldLabel";
@@ -29,6 +30,15 @@ import { PlanItemPicker } from "../components/PlanItemPicker";
 
 // Системные категории — чек к ним не прикрепляется (курсовая разница — не покупка).
 const NO_RECEIPT_KEYS = new Set([SYSTEM_CATEGORIES.fxLoss.system_key, SYSTEM_CATEGORIES.fxGain.system_key]);
+
+const debtTypeLabel = type => DEBT_EVENT_TYPES.find(t => t.key === type)?.label || "";
+
+// Что вернётся при удалении — БД откатывает всё сама (v44, триггер transactions_undo_links).
+function deleteMessage({ debtMove, hasSplit, personName }) {
+  if (debtMove) return `Баланс счёта пересчитается, долг${personName ? ` (${personName})` : ""} вернётся к прежней сумме.`;
+  if (hasSplit) return "Баланс счёта пересчитается, доли людей в этом расходе снимутся.";
+  return "Баланс счёта пересчитается. Если транзакция оплачивала платёж, кредит или план — он снова станет неоплаченным.";
+}
 
 export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, edit, prefill, debtPeople = [], setDebtPeople, debtEvents = [], sharedGroups = [], onMakeShared, onOpenTransaction }) {
   // id — один на форму: если транзакция сохранилась, а чек нет, повтор пишет чек к ней же (§6).
@@ -52,6 +62,10 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
     [edit, debtEvents]
   );
   const existingSplit = useMemo(() => existingSplitEvents.map(e => e.person_id), [existingSplitEvents]);
+  // Транзакция — движение долга («взял/дал в долг», возврат): не доход/расход, без категории.
+  // Раньше форма требовала категорию — и долг после правки попадал в статистику как доход/расход.
+  const debtMove = useMemo(() => debtMoveEventOf(debtEvents, edit?.id), [debtEvents, edit]);
+  const debtPersonName = debtMove ? debtPeople.find(p => p.id === debtMove.person_id)?.name || "" : "";
   const [splitOn, setSplitOn] = useState(existingSplit.length > 0);
   const [splitPeople, setSplitPeople] = useState(existingSplit);
   const [splitMethod, setSplitMethod] = useState(existingSplit.length > 0 ? "exact" : "equal");
@@ -63,7 +77,7 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
   const receipt = useTransactionReceipt(edit?.id || null);
   const touched = useRef({ amount: !!edit || !!prefill?.amount, date: !!edit || !!prefill?.date });
   const [receiptRetry, setReceiptRetry] = useState(null);   // транзакция сохранена, чек — нет: текст ошибки
-  const receiptAllowed = type === "expense" && !edit?.transfer_id && !NO_RECEIPT_KEYS.has(expCats.find(c => c.id === cat)?.system_key);
+  const receiptAllowed = type === "expense" && !edit?.transfer_id && !debtMove && !NO_RECEIPT_KEYS.has(expCats.find(c => c.id === cat)?.system_key);
   const receiptMismatch = receiptAllowed ? amountMismatch(receipt.view, amt, cur) : null;
   const attachReceipt = (parsed, view, plan) => {
     receipt.attach(parsed, view, plan);
@@ -119,7 +133,7 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
     const delta = txDelta(type, amt);
     // Покупка из «Входящих» Apple Pay (prefill.wallet_inbox_id): БД закроет её вместе с записью.
     const inbox = !edit && prefill?.wallet_inbox_id ? { wallet_inbox_id: prefill.wallet_inbox_id } : {};
-    const tx = { id: txId, type, amount: parseFloat(amt), currency: cur, category_id: cat, account_id: accId, date, note, ...inbox };
+    const tx = { id: txId, type, amount: parseFloat(amt), currency: cur, category_id: debtMove ? null : cat, account_id: accId, date, note, ...inbox };
     // Откат старой суммы должен лечь на тот счёт, с которого она реально была списана/
     // зачислена (edit.account_id), а не на выбранный сейчас — иначе при смене счёта
     // возврат и новое списание взаимно гасятся на новом счёте, а старый не трогается.
@@ -139,7 +153,7 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
     };
     // Статья плана отмечается ДО записи: упала отметка — не записано ничего, повтор безопасен;
     // упала запись — отметку снимаем, чтобы ожидаемый доход не пропал без самого дохода.
-    if (planLink) await supaUpsert("month_plans", withItemDone(planLink.plan, planLink.item.id, true));
+    if (planLink) await supaUpsert("month_plans", withItemDone(planLink.plan, planLink.item.id, true, tx.id));
     try {
       await writeTx();
     } catch (e) {
@@ -147,36 +161,16 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
       throw e;
     }
 
-    // Пересобираем сплит с нуля вместо диффа старого/нового состава — NET по человеку
-    // это просто Σ debt_events.amount, поэтому удаление старых записей этой транзакции
-    // корректно уменьшает долг, если сплит выключили, поменяли людей или сумму.
-    if (edit) {
-      // Долг привязан к транзакции одной записью не-сплит типа ("взял в долг у X" —
-      // they_paid, или "возврат долга" — return). Если её при любой правке транзакции
-      // (дата/сумма/комментарий) удалять и не пересоздавать, долг молча пропадёт из
-      // «Долги» — обновляем вместо этого, сохраняя направление (знак) события.
-      const linkedEvent = debtEvents.find(e => e.transaction_id === tx.id && e.type !== "paid_for_them");
-      if (linkedEvent) {
-        const sign = linkedEvent.amount < 0 ? -1 : 1;
-        await supabase.from("debt_events").update({ amount: round2(sign * Math.abs(parseFloat(amt))), currency: cur, date, note, account_id: accId }).eq("id", linkedEvent.id);
-      } else {
-        await supabase.from("debt_events").delete().eq("transaction_id", tx.id);
-      }
-    }
-    if (type === "expense" && splitOn && splitPeople.length > 0) {
-      const split = buildSplit();
-      const debtRows = split.others.map(o => ({
-        id: newId(),
-        person_id: o.id,
-        type: "paid_for_them",
-        amount: o.amount,
-        currency: cur,
-        date,
-        note,
-        transaction_id: tx.id,
-        account_id: accId,
-      }));
-      await supaUpsert("debt_events", debtRows);
+    // Долги транзакции. Движение долга — одна запись: обновляется, знак (направление) сохраняется.
+    // Сплит — доли обновляются по людям, прощённое остаётся прощённым (splitDebtChanges).
+    if (debtMove) {
+      const sign = debtMove.amount < 0 ? -1 : 1;
+      await supabase.from("debt_events").update({ amount: round2(sign * Math.abs(parseFloat(amt))), currency: cur, date, note, account_id: accId }).eq("id", debtMove.id);
+    } else {
+      const others = type === "expense" && splitOn && splitPeople.length > 0 ? buildSplit().others : [];
+      const { upserts, deleteIds } = splitDebtChanges({ events: debtEvents, txId: tx.id, others, currency: cur, date, note, accountId: accId, newId });
+      if (deleteIds.length) await supabase.from("debt_events").delete().in("id", deleteIds);
+      if (upserts.length) await supaUpsert("debt_events", upserts);
     }
 
     if (!(await persistReceipt())) return;
@@ -213,16 +207,13 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
       p_account_id: acc ? acc.id : null,
       p_new_balance: acc ? round2(acc.balance + delta) : null,
     });
-    // Долг (сплит "оплатил за других" или "взял в долг у X") привязан через
-    // transaction_id — без этого удаление транзакции оставляет запись-сироту в «Долги».
-    await supabase.from("debt_events").delete().eq("transaction_id", edit.id);
     onBack(true);
   };
 
   const save = () => {
     const e = {};
     if (!amt || parseFloat(amt) <= 0) e.amt = "Введите сумму";
-    if (!cat) e.cat = "Выберите категорию";
+    if (!cat && !debtMove) e.cat = "Выберите категорию";
     if (!accId) e.acc = "Выберите счёт";
     if (type === "expense" && splitOn && splitPeople.length > 0) {
       if (!buildSplit().valid) e.split = "Проверьте разделение суммы — доли не сходятся с итогом";
@@ -271,7 +262,7 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
         </div>
         <div style={{ display:"flex", marginTop:12 }}>
           {[["expense","РАСХОДЫ"],["income","ДОХОДЫ"]].map(([v,l]) => (
-            <button key={v} onClick={() => { setType(v); setCat(""); }} style={{ flex:1, padding:"12px 0", background:"none", border:"none", cursor:"pointer", fontSize:13, fontWeight:700, color:type===v?"#fff":C.dim, borderBottom:type===v?"2px solid #fff":"2px solid transparent" }}>{l}</button>
+            <button key={v} disabled={!!debtMove && v !== type} onClick={() => { setType(v); setCat(""); }} style={{ flex:1, padding:"12px 0", background:"none", border:"none", cursor:"pointer", fontSize:13, fontWeight:700, color:type===v?"#fff":C.dim, borderBottom:type===v?"2px solid #fff":"2px solid transparent" }}>{l}</button>
           ))}
         </div>
       </div>
@@ -287,10 +278,20 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
         <div style={{ marginBottom:4 }}>
           <AccSelect accounts={accounts} value={accId} onChange={v => { setAccId(v); const a=accounts.find(ac=>ac.id===v); if(a) setCur(a.currency); }} error={errors.acc} label="Счёт"/>
         </div>
-        <div style={{ marginBottom:16 }}>
-          <FieldLabel error={errors.cat}>Категории</FieldLabel>
-          <CategoryPicker cats={cats} value={cat} onChange={id => { setCat(id); setErrors(p => ({...p, cat:""})); }}/>
-        </div>
+        {debtMove ? (
+          <div style={{ marginBottom:16 }}>
+            <FieldLabel>Долг</FieldLabel>
+            <div style={{ display:"flex", justifyContent:"space-between", gap:12, padding:"12px 14px", borderRadius:12, background:C.fieldBg }}>
+              <span style={{ fontSize:15, color:C.main, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{debtPersonName}</span>
+              <span style={{ fontSize:13, color:C.dim, flexShrink:0 }}>{debtTypeLabel(debtMove.type)}</span>
+            </div>
+          </div>
+        ) : (
+          <div style={{ marginBottom:16 }}>
+            <FieldLabel error={errors.cat}>Категории</FieldLabel>
+            <CategoryPicker cats={cats} value={cat} onChange={id => { setCat(id); setErrors(p => ({...p, cat:""})); }}/>
+          </div>
+        )}
         <PlanItemPicker options={planOptions} value={planLink?.item.id || null} onChange={pickPlanItem}/>
         {(receiptAllowed || receipt.view) && (
           <ReceiptField
@@ -353,7 +354,7 @@ export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, ed
           onClose={() => setConfirmDelete(false)}
           onConfirm={del}
           title="Удалить транзакцию?"
-          message="Баланс счёта будет пересчитан. Это действие нельзя отменить."
+          message={deleteMessage({ debtMove, hasSplit: existingSplit.length > 0, personName: debtPersonName })}
           confirmLabel="Удалить"
         />
       </div>

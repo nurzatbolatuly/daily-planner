@@ -58,3 +58,15 @@ describe("копия статей на другой месяц", () => {
   });
 });
 
+describe("withItemDone — связь с транзакцией (v44)", () => {
+  const plan = { id: "p", items: [{ id: "a", amount: 10, done: false }, { id: "b", amount: 5, done: true, transaction_id: "t0" }] };
+  test("закрыта транзакцией — ссылка пишется, удаление транзакции снимет отметку", () => {
+    expect(withItemDone(plan, "a", true, "t1").items[0]).toEqual({ id: "a", amount: 10, done: true, transaction_id: "t1" });
+  });
+  test("отметка снята вручную — ссылка убирается", () => {
+    expect(withItemDone(plan, "b", false).items[1]).toEqual({ id: "b", amount: 5, done: false });
+  });
+  test("копия плана на другой месяц ссылку не переносит", () => {
+    expect(itemsForMonth(plan.items, "2027-01", () => "n")[1]).not.toHaveProperty("transaction_id");
+  });
+});
