@@ -4,7 +4,9 @@ import { BASE_CUR } from "../../../constants/currencies";
 import { supaRpc } from "../../../lib/supabase";
 import { newId } from "../../../utils/id";
 import { todayStr, monthKey } from "../../../utils/date";
-import { fmtM, fmtAmtAuto, fmtDateShort, getSym, round2, toBase, ratesFromAccounts } from "../../../utils/format";
+import { fmtM, fmtAmtAuto, fmtDateShort, getSym, round2, toBase, ratesFromAccounts, pluralRu } from "../../../utils/format";
+import { RU_MONTHS } from "../../../constants/locale";
+import { billCurrency, billCategoryId, isRequiredPayment, paymentsDueInMonth, shiftMonthKey, sumPayments } from "../../../utils/monthlyPayments";
 import { annualToMonthlyRate, effectivePayment, remainingMonthsFromBalance } from "../../../utils/loan";
 import { useSave } from "../../../hooks/useSave";
 import { PageHeader } from "../../../components/PageHeader";
@@ -17,22 +19,24 @@ import { billItemsSummary, billTxNote, cleanBillItems } from "../../../utils/bil
 
 const sym = getSym(BASE_CUR);
 
-export function MonthlyPaymentsListPage({ recurring = [], loans = [], accounts = [], systemCats, navigate, onReload, onBack }) {
+export function MonthlyPaymentsListPage({ recurring = [], loans = [], accounts = [], expCats = [], systemCats, navigate, onReload, onBack }) {
   const mk = monthKey(todayStr());
   const rates = useMemo(() => ratesFromAccounts(accounts), [accounts]);
+  const toBaseAmt = useMemo(() => (amt, cur) => toBase(amt, cur, rates), [rates]);
 
   const items = useMemo(() => {
     const bills = recurring
       .filter(r => r.active !== false)
       .map(r => {
-        const acc = accounts.find(a => a.id === r.acc_id);
         // Платёж, у которого дата первого взноса ещё не наступила (v19) — та же логика,
         // что и у кредитов ниже: не считается неоплаченным до этой даты.
         const notStarted = !!r.start_date && monthKey(r.start_date) > mk;
         return {
           kind: "bill", id: r.id, name: r.name, day: r.day,
-          amount: r.amount, currency: acc?.currency || BASE_CUR,
+          amount: r.amount, currency: billCurrency(r, accounts),
           summary: billItemsSummary(r.items), payPlace: r.pay_place || "",
+          catName: expCats.find(c => c.id === billCategoryId(r, expCats, systemCats))?.name || "",
+          required: isRequiredPayment("bill", r),
           paid: notStarted ? true : r.last_fired === mk, notStarted, raw: r,
         };
       });
@@ -50,29 +54,55 @@ export function MonthlyPaymentsListPage({ recurring = [], loans = [], accounts =
         const amount = effectivePayment(l, monthlyRate);
         return {
           kind: "loan", id: l.id, name: l.name, day: l.day, amount,
-          currency: l.currency || BASE_CUR, summary: "", payPlace: l.pay_place || "",
+          currency: l.currency || BASE_CUR, summary: "", payPlace: l.pay_place || "", catName: "",
+          required: isRequiredPayment("loan", l),
           paid: notStarted ? true : l.last_paid_month === mk, notStarted, raw: l,
           remainingMonths: remainingMonthsFromBalance(l.remaining_principal, monthlyRate, amount),
         };
       });
     // Неоплаченные — сверху по дню оплаты, оплаченные (и ещё не стартовавшие) — вниз.
     return [...bills, ...loanRows].sort((a, b) => (a.paid !== b.paid ? (a.paid ? 1 : -1) : a.day - b.day));
-  }, [recurring, loans, accounts, mk]);
+  }, [recurring, loans, accounts, expCats, systemCats, mk]);
 
   // Кредиты/платежи, которые ещё не стартовали, не входят в обязательства ЭТОГО месяца —
   // ни в общую сумму, ни в статистику "оплачено/не оплачено".
   const dueItems = useMemo(() => items.filter(it => !it.notStarted), [items]);
   const totalKzt = useMemo(
-    () => dueItems.reduce((s, it) => s + toBase(it.amount, it.currency, rates), 0),
-    [dueItems, rates]
+    () => sumPayments(dueItems, toBaseAmt),
+    [dueItems, toBaseAmt]
   );
   const paidThisMonth = useMemo(() => {
     const paid = dueItems.filter(it => it.paid);
     return {
       count: paid.length, total: dueItems.length,
-      sum: paid.reduce((s, it) => s + toBase(it.amount, it.currency, rates), 0),
+      sum: sumPayments(paid, toBaseAmt),
     };
-  }, [dueItems, rates]);
+  }, [dueItems, toBaseAmt]);
+  const leftThisMonth = Math.max(round2(totalKzt - paidThisMonth.sum), 0);
+  // Минимум к оплате — только обязательные (v43). Показывается, когда есть второстепенные,
+  // иначе совпадает с «Осталось» и только дублирует его.
+  const required = useMemo(() => ({
+    hasOptional: dueItems.some(it => !it.required),
+    total: sumPayments(dueItems, toBaseAmt, { required: true }),
+    left: sumPayments(dueItems.filter(it => !it.paid), toBaseAmt, { required: true }),
+  }), [dueItems, toBaseAmt]);
+
+  // Следующий месяц — для планирования: сколько отложить и что изменится относительно этого
+  // (закроется кредит — платёж пропадёт, стартует новый — появится). Сравнение по id строк.
+  const nextMonth = useMemo(() => {
+    const nextMk = shiftMonthKey(mk, 1);
+    const rows = paymentsDueInMonth({ recurring, loans, accounts }, mk, nextMk);
+    const nextIds = new Set(rows.map(r => r.id));
+    const dueIds = new Set(dueItems.map(it => it.id));
+    return {
+      label: RU_MONTHS[Number(nextMk.slice(5)) - 1],
+      count: rows.length,
+      total: sumPayments(rows, toBaseAmt),
+      requiredTotal: rows.some(r => !r.required) ? sumPayments(rows, toBaseAmt, { required: true }) : null,
+      ending: dueItems.filter(it => !nextIds.has(it.id)).map(it => it.name),
+      starting: rows.filter(r => !dueIds.has(r.id)).map(r => r.name),
+    };
+  }, [recurring, loans, accounts, mk, dueItems, toBaseAmt]);
 
   // Долговая нагрузка по кредитам целиком (не только этот месяц) — общий долг/погашено/остаток,
   // чтобы видеть картину за пределами текущего платежа.
@@ -125,7 +155,7 @@ export function MonthlyPaymentsListPage({ recurring = [], loans = [], accounts =
     const amt = parseFloat(payAmt) || 0;
     const tx = {
       id: newId(), type: "expense", amount: amt, currency: acc.currency,
-      category_id: systemCats.bills, account_id: acc.id, date: todayStr(), note: billTxNote(payItem.name, payItem.raw.items),
+      category_id: billCategoryId(payItem.raw, expCats, systemCats), account_id: acc.id, date: todayStr(), note: billTxNote(payItem.name, payItem.raw.items),
     };
     const newBal = round2(acc.balance - amt);
     await supaRpc("fire_recurring", {
@@ -175,7 +205,7 @@ export function MonthlyPaymentsListPage({ recurring = [], loans = [], accounts =
       if (it.kind === "bill") {
         const tx = {
           id: newId(), type: "expense", amount: it.amount, currency: acc.currency,
-          category_id: systemCats.bills, account_id: acc.id, date: todayStr(), note: billTxNote(it.name, it.raw.items),
+          category_id: billCategoryId(it.raw, expCats, systemCats), account_id: acc.id, date: todayStr(), note: billTxNote(it.name, it.raw.items),
         };
         runningBalance = round2(runningBalance - it.amount);
         await supaRpc("fire_recurring", {
@@ -227,21 +257,34 @@ export function MonthlyPaymentsListPage({ recurring = [], loans = [], accounts =
       }/>
       <div style={{ flex:1, overflowY:"auto", padding: selectMode ? "16px 16px 140px" : "16px 16px 100px" }}>
 
-        <div style={{ padding:"14px 16px", borderRadius:14, background:C.monCard, marginBottom:12, textAlign:"center" }}>
-          <p style={{ margin:0, fontSize:12, color:C.dim }}>Всего в месяц</p>
-          <p style={{ margin:"4px 0 10px", fontSize:24, fontWeight:800, color:"#fff" }}>{sym}{fmtAmtAuto(totalKzt)}</p>
+        <div style={{ padding:"14px 16px", borderRadius:14, background:C.monCard, marginBottom:12 }}>
+          <div style={{ textAlign:"center" }}>
+            <p style={{ margin:0, fontSize:12, color:C.dim }}>Всего в месяц</p>
+            <p style={{ margin:"4px 0 10px", fontSize:24, fontWeight:800, color:"#fff" }}>{sym}{fmtAmtAuto(totalKzt)}</p>
+          </div>
 
           {paidThisMonth.total > 0 && (
             <>
               <div style={{ height:6, borderRadius:3, background:"rgba(255,255,255,0.08)" }}>
-                <div style={{ height:6, borderRadius:3, width:`${(paidThisMonth.sum / (totalKzt || 1)) * 100}%`, background:C.green, transition:"width 0.4s ease" }}/>
+                <div style={{ height:6, borderRadius:3, width:`${Math.min((paidThisMonth.sum / (totalKzt || 1)) * 100, 100)}%`, background:C.green, transition:"width 0.4s ease" }}/>
               </div>
-              <p style={{ margin:"8px 0 0", fontSize:12, color:C.dim }}>
-                Оплачено <span style={{ color:C.green, fontWeight:700 }}>{paidThisMonth.count} из {paidThisMonth.total}</span>
-                {" · "}{sym}{fmtAmtAuto(paidThisMonth.sum)} из {sym}{fmtAmtAuto(totalKzt)}
-              </p>
+              <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-end", gap:12, marginTop:10 }}>
+                <SummaryStat label={`Оплачено · ${paidThisMonth.count} из ${paidThisMonth.total}`} value={`${sym}${fmtAmtAuto(paidThisMonth.sum)}`} color={C.green}/>
+                <SummaryStat align="right" label="Осталось в этом месяце"
+                  value={leftThisMonth > 0 ? `${sym}${fmtAmtAuto(leftThisMonth)}` : "Всё оплачено"}
+                  color={leftThisMonth > 0 ? "#fff" : C.green}/>
+              </div>
+              {required.hasOptional && (
+                <p style={{ margin:"10px 0 0", padding:"8px 10px", borderRadius:10, background:C.rowBg, fontSize:12, color:C.dim, lineHeight:1.4 }}>
+                  {required.left > 0
+                    ? <>Минимум обязательных: <span style={{ color:"#fff", fontWeight:700 }}>{sym}{fmtAmtAuto(required.left)}</span> из {sym}{fmtAmtAuto(required.total)}</>
+                    : <span style={{ color:C.green }}>Обязательные оплачены</span>}
+                </p>
+              )}
             </>
           )}
+
+          {nextMonth.count > 0 && <NextMonthForecast forecast={nextMonth} current={totalKzt}/>}
         </div>
 
         {loanDebt && (
@@ -288,13 +331,18 @@ export function MonthlyPaymentsListPage({ recurring = [], loans = [], accounts =
                 <p style={{ margin:0, fontSize:10, color:C.dim }}>число</p>
               </div>
               <div style={{ flex:1, minWidth:0 }}>
-                <p style={{ margin:0, fontSize:15, color:"#fff", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{it.name}</p>
+                <div style={{ display:"flex", alignItems:"center", gap:6, minWidth:0 }}>
+                  <p style={{ margin:0, fontSize:15, color:"#fff", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{it.name}</p>
+                  {!it.required && (
+                    <span style={{ flexShrink:0, padding:"1px 6px", borderRadius:6, background:C.segmentBg, border:`1px solid ${C.border}`, fontSize:10, color:C.mid }}>второстеп.</span>
+                  )}
+                </div>
                 {it.summary && (
                   <p style={{ margin:"1px 0 0", fontSize:12, color:C.mid, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{it.summary}</p>
                 )}
                 <p style={{ margin:"2px 0 0", fontSize:12, color: it.notStarted ? C.dim : it.paid ? C.green : C.dim, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
                   {it.notStarted ? `Первый платёж ${fmtDateShort(it.raw.start_date)}` : it.paid ? "Оплачено в этом месяце" : "Не оплачено"}
-                  {it.payPlace && <span style={{ color:C.dim }}> · {it.payPlace}</span>}
+                  {[it.catName, it.payPlace].filter(Boolean).map(t => <span key={t} style={{ color:C.dim }}> · {t}</span>)}
                 </p>
               </div>
               <div style={{ textAlign:"right", flexShrink:0 }}>
@@ -428,6 +476,48 @@ function PayItemInfo({ item }) {
           <span style={{ color:C.mid, minWidth:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{p.name}</span>
           {p.amount != null && <span style={{ color:C.mid, flexShrink:0 }}>{sym}{fmtAmtAuto(p.amount)}</span>}
         </div>
+      ))}
+    </div>
+  );
+}
+
+function SummaryStat({ label, value, color, align = "left" }) {
+  return (
+    <div style={{ minWidth:0, textAlign:align }}>
+      <p style={{ margin:0, fontSize:11, color:C.dim, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{label}</p>
+      <p style={{ margin:"2px 0 0", fontSize:17, fontWeight:800, color, whiteSpace:"nowrap" }}>{value}</p>
+    </div>
+  );
+}
+
+// Сколько платить в следующем месяце и почему сумма отличается от текущей.
+function NextMonthForecast({ forecast, current }) {
+  const { label, count, total, requiredTotal, ending, starting } = forecast;
+  const delta = round2(total - current);
+  const changes = [
+    ending.length > 0 && `Закончится: ${ending.join(", ")}`,
+    starting.length > 0 && `Начнётся: ${starting.join(", ")}`,
+  ].filter(Boolean);
+  return (
+    <div style={{ marginTop:14, paddingTop:12, borderTop:`1px solid ${C.border}` }}>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:12 }}>
+        <p style={{ margin:0, fontSize:13, color:C.mid, minWidth:0 }}>
+          {label} · {count} {pluralRu(count, ["платёж", "платежа", "платежей"])}
+        </p>
+        <p style={{ margin:0, fontSize:17, fontWeight:800, color:"#fff", flexShrink:0 }}>{sym}{fmtAmtAuto(total)}</p>
+      </div>
+      {delta !== 0 && (
+        <p style={{ margin:"2px 0 0", fontSize:12, color: delta < 0 ? C.green : C.amber, textAlign:"right" }}>
+          на {sym}{fmtAmtAuto(Math.abs(delta))} {delta < 0 ? "меньше" : "больше"}, чем в этом
+        </p>
+      )}
+      {requiredTotal != null && (
+        <p style={{ margin:"2px 0 0", fontSize:12, color:C.dim, textAlign:"right" }}>
+          минимум обязательных <span style={{ color:"#fff", fontWeight:600 }}>{sym}{fmtAmtAuto(requiredTotal)}</span>
+        </p>
+      )}
+      {changes.map(t => (
+        <p key={t} style={{ margin:"4px 0 0", fontSize:12, color:C.dim, lineHeight:1.4 }}>{t}</p>
       ))}
     </div>
   );

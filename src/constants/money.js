@@ -33,6 +33,14 @@ export const SYSTEM_CATEGORIES = {
     fxGain: { table: "inc", system_key: "fx_gain", name: "Курсовая разница", icon: "investment", color: "#00796b" },
 };
 
+// Приоритет ежемесячного платежа (recurring.priority, v43). Обязательные складываются в минимум
+// к оплате на хабе «Ежемесячные платежи»; кредиты всегда обязательные. Первый — по умолчанию.
+export const BILL_PRIORITIES = [
+    { key: "required", label: "Обязательный" },
+    { key: "optional", label: "Второстепенный" },
+];
+export const DEFAULT_BILL_PRIORITY = BILL_PRIORITIES[0].key;
+
 export const TRIP_CATS = ["transport", "accommodation", "eating", "entertainment", "travel", "service", "other", "train", "plane"];
 
 export const TRIP_LABELS = {

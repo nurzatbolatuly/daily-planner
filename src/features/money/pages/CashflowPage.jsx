@@ -18,6 +18,7 @@ import { Ico } from "../../../components/Ico";
 import { CashflowRuler } from "../components/CashflowRuler";
 import { AddButton } from "../../../components/AddButton";
 import { billTxNote } from "../../../utils/billItems";
+import { billCategoryId } from "../../../utils/monthlyPayments";
 
 const sym = getSym(BASE_CUR);
 
@@ -167,8 +168,8 @@ export function CashflowPage({ accounts = [], expCats = [], incCats = [], system
   };
 
   // Категория предзаполняется, если у источника она уже есть (статья плана / ожидаемый доход-
-  // расход) — дальше её всё равно можно сменить. У recurring категория фиксированная
-  // (systemCats.bills, без выбора — как везде в приложении), у неё пикер вообще не показываем.
+  // расход) — дальше её всё равно можно сменить. У recurring категория задаётся в форме платежа
+  // (billCategoryId, по умолчанию «Платежи») — здесь пикер не показываем.
   const openFix = (item, isIncome) => {
     const acc = accounts[0];
     setFixItem({ item, isIncome });
@@ -266,7 +267,7 @@ export function CashflowPage({ accounts = [], expCats = [], incCats = [], system
 
     if (item.kind === "recurring") {
       const r = item.raw;
-      const tx = { id: newId(), type: "expense", amount: amt, currency: acc.currency, category_id: systemCats.bills, account_id: acc.id, date: todayStr(), note: billTxNote(r.name, r.items) };
+      const tx = { id: newId(), type: "expense", amount: amt, currency: acc.currency, category_id: billCategoryId(r, expCats, systemCats), account_id: acc.id, date: todayStr(), note: billTxNote(r.name, r.items) };
       await supaRpc("fire_recurring", { p_tx: tx, p_account_id: acc.id, p_new_balance: round2(acc.balance - amt), p_rec_id: r.id, p_month: todayMk });
     } else if (item.kind === "planned_income") {
       const p = item.raw;
@@ -367,7 +368,7 @@ export function CashflowPage({ accounts = [], expCats = [], incCats = [], system
       </BottomSheet>
 
       {/* Fix sheet — запись реальной транзакции по строке: сумма (предзаполнена), категория
-          (предзаполнена если известна, кроме recurring — там всегда systemCats.bills без выбора),
+          (предзаполнена если известна, кроме recurring — там категория из формы платежа, без выбора),
           счёт (всегда выбирается вручную), заметка = название строки (задаётся в saveRef, не видна
           в форме — как и в остальных местах проекта, см. BillFormPage/MonthlyPaymentsListPage) */}
       <BottomSheet open={!!fixItem} onClose={() => { setFixItem(null); setFixError(null); }} title={fixItem ? `${fixItem.isIncome ? "Записать доход" : "Записать расход"}: «${fixItem.item.name}»` : ""}>

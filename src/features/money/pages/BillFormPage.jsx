@@ -11,6 +11,9 @@ import { NumInput } from "../../../components/NumInput";
 import { ConfirmSheet } from "../../../components/ConfirmSheet";
 import { Toggle } from "../../../components/Toggle";
 import { CalendarPicker } from "../../../components/CalendarPicker";
+import { CategoryPicker } from "../../../components/CategoryPicker";
+import { BILL_PRIORITIES, DEFAULT_BILL_PRIORITY } from "../../../constants/money";
+import { billCategoryId } from "../../../utils/monthlyPayments";
 import { BillItemsEditor } from "../components/BillItemsEditor";
 import { PayPlaceField } from "../components/PayPlaceField";
 import { cleanBillItems, billItemsTotal, cleanPayPlace, payPlaceSuggestions } from "../../../utils/billItems";
@@ -20,11 +23,15 @@ const sym = getSym(BASE_CUR);
 // Строки ввода состава (сумма — строка для NumInput) из сохранённого recurring.items.
 const toItemRows = (items = []) => items.map(i => ({ id: i.id || newId(), name: i.name || "", amount: i.amount != null ? String(i.amount) : "" }));
 
-export function BillFormPage({ onBack, edit, recurring = [], loans = [] }) {
+export function BillFormPage({ onBack, edit, recurring = [], loans = [], expCats = [], systemCats = {} }) {
   const [name, setName] = useState(edit?.name || "");
   const [day, setDay] = useState(edit?.day || 14);
   const [amt, setAmt] = useState(edit?.amount ? String(edit.amount) : "");
   const [active, setActive] = useState(edit?.active !== false);
+  // Категория транзакции при оплате (recurring.cat_id) и приоритет (v43). Новый/без категории —
+  // «Платежи», как и платилось раньше.
+  const [catId, setCatId] = useState(() => billCategoryId(edit || {}, expCats, systemCats) || "");
+  const [priority, setPriority] = useState(edit?.priority || DEFAULT_BILL_PRIORITY);
   // Состав и «где платить» (v42). Если суммы есть у всех позиций — итог считается из них.
   const [items, setItems] = useState(() => toItemRows(edit?.items));
   const [payPlace, setPayPlace] = useState(edit?.pay_place || "");
@@ -43,8 +50,7 @@ export function BillFormPage({ onBack, edit, recurring = [], loans = [] }) {
   const saveRef = useRef(null);
   const { save: execSave, saving, saveError } = useSave(() => saveRef.current(), { errorMsg: "Не удалось сохранить" });
   saveRef.current = async () => {
-    // Счёт и категория теперь выбираются в момент оплаты (MonthlyPaymentsListPage), а не здесь —
-    // сохраняем ссылки как были (null для новых, прежнее значение при редактировании старой записи).
+    // Счёт выбирается в момент оплаты (MonthlyPaymentsListPage) — acc_id сохраняем как был.
     const rec = {
       id: edit?.id || newId(),
       name: name.trim(),
@@ -52,7 +58,8 @@ export function BillFormPage({ onBack, edit, recurring = [], loans = [] }) {
       amount: itemsTotal ?? parseFloat(amt),
       items: cleanBillItems(items),
       pay_place: cleanPayPlace(payPlace),
-      cat_id: edit?.cat_id ?? null,
+      cat_id: catId || null,
+      priority,
       acc_id: edit?.acc_id ?? null,
       active,
       start_date: startDate || null,
@@ -129,6 +136,26 @@ export function BillFormPage({ onBack, edit, recurring = [], loans = [] }) {
             )}
           </div>
         </div>
+
+        <FieldLabel>Важность</FieldLabel>
+        <div role="radiogroup" style={{ display:"flex", gap:8, marginBottom:24 }}>
+          {BILL_PRIORITIES.map(p => {
+            const sel = priority === p.key;
+            return (
+              <button key={p.key} role="radio" aria-checked={sel} onClick={() => setPriority(p.key)}
+                style={{ flex:1, padding:"10px 8px", borderRadius:20, background: sel ? C.greenDim : C.segmentBg, border:`1px solid ${sel ? C.green : C.border}`, color: sel ? C.green : C.mid, fontSize:13, fontWeight:600, cursor:"pointer" }}>
+                {p.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {expCats.length > 0 && (
+          <div style={{ marginBottom:24 }}>
+            <FieldLabel>Категория</FieldLabel>
+            <CategoryPicker cats={expCats} value={catId} onChange={setCatId}/>
+          </div>
+        )}
 
         <BillItemsEditor items={items} onChange={changeItems} sym={sym}/>
         <PayPlaceField value={payPlace} onChange={setPayPlace} suggestions={placeSuggestions}/>
