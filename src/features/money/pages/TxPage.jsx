@@ -24,11 +24,13 @@ import { useTransactionReceipt } from "../hooks/useTransactionReceipt";
 import { receiptLog } from "../../../utils/receipts/log";
 import { txDelta } from "../../../utils/txSave";
 import { inboxErrorText } from "../../../utils/walletInbox";
+import { pendingIncomeItems, withItemDone } from "../../../utils/planIncome";
+import { PlanItemPicker } from "../components/PlanItemPicker";
 
 // Системные категории — чек к ним не прикрепляется (курсовая разница — не покупка).
 const NO_RECEIPT_KEYS = new Set([SYSTEM_CATEGORIES.fxLoss.system_key, SYSTEM_CATEGORIES.fxGain.system_key]);
 
-export function TxPage({ accounts, expCats, incCats, onBack, edit, prefill, debtPeople = [], setDebtPeople, debtEvents = [], sharedGroups = [], onMakeShared, onOpenTransaction }) {
+export function TxPage({ accounts, expCats, incCats, monthPlans = [], onBack, edit, prefill, debtPeople = [], setDebtPeople, debtEvents = [], sharedGroups = [], onMakeShared, onOpenTransaction }) {
   // id — один на форму: если транзакция сохранилась, а чек нет, повтор пишет чек к ней же (§6).
   const [txId] = useState(() => edit?.id || newId());
   const [type, setType] = useState(edit?.type || prefill?.type || "expense");
@@ -79,6 +81,20 @@ export function TxPage({ accounts, expCats, incCats, onBack, edit, prefill, debt
 
   const cats = type === "expense" ? expCats : incCats;
 
+  // Новый доход может закрыть статью плана месяца (utils/planIncome.js) — только явным выбором.
+  // Выбор держится, пока статья есть среди вариантов: смена категории/даты/типа его снимает.
+  const [planItemId, setPlanItemId] = useState(null);
+  const planOptions = useMemo(
+    () => (!edit && type === "income" ? pendingIncomeItems(monthPlans, { month: date.slice(0, 7), categoryId: cat }) : []),
+    [edit, type, monthPlans, date, cat]
+  );
+  const planLink = planOptions.find(o => o.item.id === planItemId) || null;
+  const pickPlanItem = item => {
+    setPlanItemId(item?.id ?? null);
+    const plan = item && planOptions.find(o => o.item.id === item.id).plan;
+    if (item && !amt && (plan.plan_currency || BASE_CUR) === cur) { setAmt(String(item.amount)); setErrors(p => ({ ...p, amt:"" })); }
+  };
+
   // Один расчёт сплита и для проверки перед сохранением, и для записи долей в debt_events.
   const buildSplit = () => computeSplit(
     parseFloat(amt) || 0,
@@ -108,17 +124,27 @@ export function TxPage({ accounts, expCats, incCats, onBack, edit, prefill, debt
     // зачислена (edit.account_id), а не на выбранный сейчас — иначе при смене счёта
     // возврат и новое списание взаимно гасятся на новом счёте, а старый не трогается.
     const oldDelta = edit ? -txDelta(edit.type, edit.amount) : 0;
-    if (edit && edit.account_id !== accId) {
-      const oldAcc = accounts.find(a => a.id === edit.account_id);
-      await supaRpc("save_tx_change_account", {
-        p_tx: tx,
-        p_account_id: accId,
-        p_new_balance: round2(acc.balance + delta),
-        p_old_account_id: oldAcc ? oldAcc.id : null,
-        p_old_balance: oldAcc ? round2(oldAcc.balance + oldDelta) : null,
-      });
-    } else {
-      await supaRpc("save_tx", { p_tx: tx, p_account_id: accId, p_new_balance: round2(acc.balance + oldDelta + delta) });
+    const writeTx = () => {
+      if (edit && edit.account_id !== accId) {
+        const oldAcc = accounts.find(a => a.id === edit.account_id);
+        return supaRpc("save_tx_change_account", {
+          p_tx: tx,
+          p_account_id: accId,
+          p_new_balance: round2(acc.balance + delta),
+          p_old_account_id: oldAcc ? oldAcc.id : null,
+          p_old_balance: oldAcc ? round2(oldAcc.balance + oldDelta) : null,
+        });
+      }
+      return supaRpc("save_tx", { p_tx: tx, p_account_id: accId, p_new_balance: round2(acc.balance + oldDelta + delta) });
+    };
+    // Статья плана отмечается ДО записи: упала отметка — не записано ничего, повтор безопасен;
+    // упала запись — отметку снимаем, чтобы ожидаемый доход не пропал без самого дохода.
+    if (planLink) await supaUpsert("month_plans", withItemDone(planLink.plan, planLink.item.id, true));
+    try {
+      await writeTx();
+    } catch (e) {
+      if (planLink) await supaUpsert("month_plans", planLink.plan).catch(err => console.error("Revert plan item:", err));
+      throw e;
     }
 
     // Пересобираем сплит с нуля вместо диффа старого/нового состава — NET по человеку
@@ -265,6 +291,7 @@ export function TxPage({ accounts, expCats, incCats, onBack, edit, prefill, debt
           <FieldLabel error={errors.cat}>Категории</FieldLabel>
           <CategoryPicker cats={cats} value={cat} onChange={id => { setCat(id); setErrors(p => ({...p, cat:""})); }}/>
         </div>
+        <PlanItemPicker options={planOptions} value={planLink?.item.id || null} onChange={pickPlanItem}/>
         {(receiptAllowed || receipt.view) && (
           <ReceiptField
             view={receipt.view} loading={receipt.loading} loadError={receipt.loadError}

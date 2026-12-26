@@ -8,6 +8,7 @@ import { getSym, fmtAmtAuto, fmtM, toBase, ratesFromAccounts, calcTotalBalanceAt
 import { computeDebtState } from "../../../utils/debtUtils";
 import { exportPlansXLSX } from "../../../utils/export";
 import { newId } from "../../../utils/id";
+import { incomeRowExpected, incomeExpectedTotal, planItems, withItemDone, itemsForMonth } from "../../../utils/planIncome";
 import { supaUpsert } from "../../../lib/supabase";
 import { Ico } from "../../../components/Ico";
 import { CatIcon } from "../../../components/CatIcon";
@@ -79,12 +80,11 @@ function buildPlanRows({ year, month, accounts, transactions, transfers, expCats
 
 const sumRowsField = (rows, field, rates) => rows.reduce((s, r) => s + toBase(r[field], r.planCurrency, rates), 0);
 
-// Сколько ещё не исполнено из плана месяца (остаток дохода минус остаток расхода минус остаток
+// Сколько ещё не исполнено из плана месяца (ожидаемый доход минус остаток расхода минус остаток
 // накоплений) — та же формула, что и activeIncome/activeExpense/activeSavings для отображаемого
 // месяца, но параметризованная, чтобы применить её к любому "промежуточному" месяцу при проекции.
+// Доход — по неполученным статьям (utils/planIncome.js), не «план − весь доход месяца».
 function remainingMonthNet({ expRows, incRows, savingsRows }, rates) {
-  const totalPlanInc = sumRowsField(incRows, "plan", rates);
-  const totalActInc  = incRows.reduce((s, r) => s + r.actual, 0);
   const totalPlanExp = sumRowsField(expRows, "plan", rates);
   const planExpCovered = expRows.reduce((s, r) => {
     const pb = toBase(r.plan, r.planCurrency, rates);
@@ -93,7 +93,7 @@ function remainingMonthNet({ expRows, incRows, savingsRows }, rates) {
   const totalPlanSav = sumRowsField(savingsRows, "plan", rates);
   const totalActSav  = savingsRows.reduce((s, r) => s + r.actual, 0);
 
-  const incRemaining = Math.max(totalPlanInc - totalActInc, 0);
+  const incRemaining = incomeExpectedTotal(incRows, rates);
   const expRemaining = Math.max(totalPlanExp - planExpCovered, 0);
   const savRemaining = Math.max(totalPlanSav - Math.max(totalActSav, 0), 0);
   return incRemaining - expRemaining - savRemaining;
@@ -124,7 +124,11 @@ function projectAvailableBalance({ accounts, rawTransactions, transactions, tran
   return bal;
 }
 
-function PlanTable({ rows, totalPlan, totalAct, label, accentColor, expanded, toggle, navigate, planMonthKey, sym, rates, onCopy, copyingId, copiedId }) {
+// expectedOf — у доходов «Остаток» = сколько ещё ждём по неполученным статьям (не план − факт),
+// а у статьи есть отметка «получено» (onToggleItem). У расходов/накоплений — как было.
+function PlanTable({ rows, totalPlan, totalAct, label, accentColor, expanded, toggle, navigate, planMonthKey, sym, rates, onCopy, copyingId, copiedId, expectedOf = null, onToggleItem = null, togglingId = null, toggleError = null }) {
+  const restOf = r => (expectedOf ? expectedOf(r) : toBase(r.plan, r.planCurrency, rates) - r.actual);
+  const totalRest = expectedOf ? rows.reduce((s, r) => s + expectedOf(r), 0) : totalPlan - totalAct;
   return (
     <div style={{ marginBottom: 16 }}>
       <p style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 700, color: accentColor }}>{label}</p>
@@ -132,7 +136,7 @@ function PlanTable({ rows, totalPlan, totalAct, label, accentColor, expanded, to
         <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
           <div style={{ minWidth: 340 }}>
             <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", padding: "10px 14px", background: "rgba(255,255,255,0.05)" }}>
-              {["Категория", "План", "Факт", "Остаток"].map(h => (
+              {["Категория", "План", "Факт", expectedOf ? "Ожидается" : "Остаток"].map(h => (
                 <p key={h} style={{ margin: 0, fontSize: 10, fontWeight: 700, color: C.dim, textAlign: "center" }}>{h}</p>
               ))}
             </div>
@@ -140,9 +144,8 @@ function PlanTable({ rows, totalPlan, totalAct, label, accentColor, expanded, to
             {rows.map(r => {
               const { key, cat, type, plan, planCurrency, items, planData, accId } = r;
               const actual = r.actual;
-              const pb  = toBase(plan, planCurrency, rates);
-              const rest = pb - actual;
-              const its  = (items || []).filter(it => it.amount);
+              const rest = restOf(r);
+              const its  = planItems({ items });
               const isOpen = !!expanded[key];
               return (
                 <div key={key} style={{ borderTop: `1px solid ${C.border}` }}>
@@ -163,8 +166,22 @@ function PlanTable({ rows, totalPlan, totalAct, label, accentColor, expanded, to
                   {isOpen && (
                     <div style={{ padding: "0 14px 12px" }}>
                       {its.map(it => (
-                        <div key={it.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "3px 0 3px 34px" }}>
-                          <span style={{ fontSize: 12, color: C.dim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginRight: 8 }}>• {it.label || "—"}</span>
+                        <div key={it.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: onToggleItem ? "2px 0" : "3px 0 3px 34px", minHeight: onToggleItem ? 40 : undefined }}>
+                          {onToggleItem ? (
+                            <button type="button" disabled={togglingId === it.id} onClick={() => onToggleItem(planData, it)}
+                              aria-pressed={!!it.done} aria-label={`${it.label || "Статья"}: ${it.done ? "получено, снять отметку" : "отметить полученным"}`}
+                              style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1, minHeight: 40, background: "none", border: "none", padding: "0 8px 0 4px", cursor: "pointer", opacity: togglingId === it.id ? 0.5 : 1, textAlign: "left" }}>
+                              <span style={{ width: 20, height: 20, borderRadius: 10, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center",
+                                border: `1.5px solid ${it.done ? C.emerald : C.border}`, background: it.done ? C.emerald : "transparent" }}>
+                                {it.done && <Ico n="check" s={12} c={C.white}/>}
+                              </span>
+                              <span style={{ fontSize: 12, color: it.done ? C.dim : C.mid, textDecoration: it.done ? "line-through" : "none", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {it.label || "—"}{it.done ? " · получено" : ""}
+                              </span>
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: 12, color: C.dim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginRight: 8 }}>• {it.label || "—"}</span>
+                          )}
                           <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                             {it.date && (
                               <span style={{ fontSize: 10, color: C.dim, background: "rgba(255,255,255,0.06)", borderRadius: 8, padding: "1px 6px", whiteSpace: "nowrap" }}>
@@ -177,6 +194,12 @@ function PlanTable({ rows, totalPlan, totalAct, label, accentColor, expanded, to
                       ))}
                       {its.length === 0 && planData && (
                         <p style={{ margin: "3px 0 0 34px", fontSize: 12, color: C.dim }}>Нет разбивки</p>
+                      )}
+                      {onToggleItem && its.length > 0 && (
+                        <p style={{ margin: "4px 0 0 34px", fontSize: 11, color: C.dim, lineHeight: 1.4 }}>Ожидание закрывает только отмеченная статья — другие доходы его не уменьшают</p>
+                      )}
+                      {toggleError && toggleError.planId === planData?.id && (
+                        <p role="alert" style={{ margin: "4px 0 0 34px", fontSize: 12, color: C.errorLight }}>{toggleError.text}</p>
                       )}
                       {planData ? (
                         <div style={{ display: "flex", gap: 8, marginTop: 8, marginLeft: 34 }}>
@@ -209,7 +232,7 @@ function PlanTable({ rows, totalPlan, totalAct, label, accentColor, expanded, to
               <p style={{ margin: 0, fontSize: 12, fontWeight: 700, color: C.mid }}>Итого</p>
               <p style={{ margin: 0, fontSize: 12, fontWeight: 700, textAlign: "center", color: C.mid }}>{sym}{fmtAmtAuto(totalPlan)}</p>
               <p style={{ margin: 0, fontSize: 12, fontWeight: 700, textAlign: "center", color: C.main }}>{sym}{fmtAmtAuto(totalAct)}</p>
-              <p style={{ margin: 0, fontSize: 12, fontWeight: 700, textAlign: "center", color: (totalPlan - totalAct) >= 0 ? C.emerald : C.errorLight }}>{sym}{fmtAmtAuto(totalPlan - totalAct)}</p>
+              <p style={{ margin: 0, fontSize: 12, fontWeight: 700, textAlign: "center", color: totalRest >= 0 ? C.emerald : C.errorLight }}>{sym}{fmtAmtAuto(totalRest)}</p>
             </div>
           </div>
         </div>
@@ -470,7 +493,9 @@ export const MoneyBudgetSection = memo(function MoneyBudgetSection({ data, navig
   // planSavRemaining floors actSav at 0 so borrowing from savings doesn't inflate the bar.
   const planExpRemaining = Math.max(totalPlanExp - planExpCovered, 0);
   const planSavRemaining = Math.max(totalPlanSav - Math.max(totalActSav, 0), 0);
-  const planIncRemaining = Math.max(totalPlanInc - totalActInc, 0);
+  // Ожидаемый доход — только неполученные статьи плана (utils/planIncome.js): незапланированный
+  // доход (премия, такси, курсовая разница) растит баланс, но не «закрывает» то, что ещё не пришло.
+  const planIncRemaining = useMemo(() => incomeExpectedTotal(incRows, planRates), [incRows, planRates]);
 
   const activeIncome  = planIncRemaining;
   const activeExpense = planExpRemaining;
@@ -513,7 +538,7 @@ export const MoneyBudgetSection = memo(function MoneyBudgetSection({ data, navig
         plan:          planData.plan,
         plan_currency: planData.plan_currency,
         month:         targetMonthKey,
-        items:         (planData.items || []).map(it => ({ ...it, id: newId() })),
+        items:         itemsForMonth(planData.items || [], targetMonthKey, newId),
       };
       await supaUpsert("month_plans", newPlan);
       await data.reload();
@@ -522,6 +547,24 @@ export const MoneyBudgetSection = memo(function MoneyBudgetSection({ data, navig
       copiedTimerRef.current = setTimeout(() => setCopiedId(null), 1500);
     } finally {
       setCopyingId(null);
+    }
+  };
+
+  // Отметка «получено» у статьи дохода — только метаданные плана (баланс не трогается: сам доход
+  // записывается транзакцией). Снимается тем же тапом — если отметили не ту статью.
+  const [togglingItemId, setTogglingItemId] = useState(null);
+  const [toggleItemError, setToggleItemError] = useState(null);
+  const toggleIncomeItem = async (planData, item) => {
+    setTogglingItemId(item.id);
+    setToggleItemError(null);
+    try {
+      await supaUpsert("month_plans", withItemDone(planData, item.id, !item.done));
+      await data.reload();
+    } catch (e) {
+      console.error("Toggle plan item:", e);
+      setToggleItemError({ planId: planData.id, text: "Не удалось сохранить отметку" });
+    } finally {
+      setTogglingItemId(null);
     }
   };
 
@@ -547,6 +590,7 @@ export const MoneyBudgetSection = memo(function MoneyBudgetSection({ data, navig
   };
 
   const tableProps = { expanded, toggle, navigate, planMonthKey, sym, rates: planRates, onCopy: handleCopyClick, copyingId, copiedId };
+  const expectedOf = r => incomeRowExpected(r, planRates);
 
   return (
     <div style={{ paddingBottom: 80 }}>
@@ -818,7 +862,8 @@ export const MoneyBudgetSection = memo(function MoneyBudgetSection({ data, navig
             </>
           )}
           {activePill === "income" && (
-            <PlanTable {...tableProps} rows={incRows} totalPlan={totalPlanInc} totalAct={totalActInc} label="Доходы" accentColor={C.emerald}/>
+            <PlanTable {...tableProps} rows={incRows} totalPlan={totalPlanInc} totalAct={totalActInc} label="Доходы" accentColor={C.emerald}
+              expectedOf={expectedOf} onToggleItem={toggleIncomeItem} togglingId={togglingItemId} toggleError={toggleItemError}/>
           )}
         </div>
       )}
