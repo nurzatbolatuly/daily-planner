@@ -28,6 +28,7 @@ export function InboxItemSheet({ item, items, accounts, expCats, transactions, c
   const [categoryId, setCategoryId] = useState(suggestion.categoryId);
   const [amount, setAmount] = useState(item.amount ? String(item.amount) : "");
   const [charged, setCharged] = useState("");
+  const [comment, setComment] = useState("");
   const [errors, setErrors] = useState({});
   const [confirmDismiss, setConfirmDismiss] = useState(false);
 
@@ -42,7 +43,7 @@ export function InboxItemSheet({ item, items, accounts, expCats, transactions, c
   const clearError = key => setErrors(p => ({ ...p, [key]: "" }));
 
   const { save: record, saving, saveError } = useSave(async () => {
-    const tx = buildInboxTx({ id: newId(), item, account, categoryId, amount, charged });
+    const tx = buildInboxTx({ id: newId(), item, account, categoryId, amount, charged, comment });
     await supaRpc("save_tx", newTxRpcParams(tx, account));
     onSaved();
   }, { errorMsg: e => inboxErrorText(e, "Не удалось записать покупку") });
@@ -71,7 +72,7 @@ export function InboxItemSheet({ item, items, accounts, expCats, transactions, c
     account_id: accountId || undefined,
     category_id: categoryId || undefined,
     date: localDate(item.occurred_at),
-    note: inboxNote(item, account),
+    note: inboxNote(item, account, comment),
     wallet_inbox_id: item.id,
   });
 
@@ -118,6 +119,12 @@ export function InboxItemSheet({ item, items, accounts, expCats, transactions, c
         <CategoryPicker cats={expCats} value={categoryId} onChange={id => { setCategoryId(id); clearError("category"); }}/>
       </div>
 
+      <FieldLabel>Комментарий</FieldLabel>
+      <input value={comment} onChange={e => setComment(e.target.value)} placeholder="Необязательно"
+        enterKeyHint="done" onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+        style={{ ...fieldInput(), marginBottom: comment.trim() ? 6 : 16 }}/>
+      {comment.trim() && <p style={hintText}>В заметке: {inboxNote(item, account, comment)}</p>}
+
       {matches.length > 0 && (
         <div style={{ padding:12, borderRadius:12, background:C.infoTint, border:`1px solid ${C.infoBorder}`, marginBottom:16 }}>
           <p style={{ margin:"0 0 8px", fontSize:13, color:C.main }}>Похоже, уже записано вручную:</p>
@@ -139,7 +146,7 @@ export function InboxItemSheet({ item, items, accounts, expCats, transactions, c
       <button type="button" onClick={submit} disabled={busy} style={{ ...sheetBtn("primary", busy), marginBottom:10 }}>
         {saving ? "Запись…" : "Записать"}
       </button>
-      <button type="button" disabled={busy} onClick={() => onShare(inboxSharePrefill({ item, account, categoryId, amount, charged }))}
+      <button type="button" disabled={busy} onClick={() => onShare(inboxSharePrefill({ item, account, categoryId, amount, charged, comment }))}
         style={{ ...sheetBtn("secondary", busy), color:C.green, marginBottom:10 }}>
         В общие расходы — оплатил за всех
       </button>

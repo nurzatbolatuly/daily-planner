@@ -51,6 +51,12 @@ describe("валюта", () => {
     expect(inboxNote(item({ merchant: "Apple", amount: 12.99, currency: "USD" }), kaspi)).toBe("Apple · $12.99");
     expect(inboxNote(item({ merchant: "" }), kaspi)).toBe("");
   });
+  test("заметка: комментарий — после продавца и исходной суммы, пустой и пробелы — не добавляются", () => {
+    expect(inboxNote(item(), kaspi, "  хлеб, молоко ")).toBe("MAGNUM · хлеб, молоко");
+    expect(inboxNote(item({ merchant: "Apple", amount: 12.99, currency: "USD" }), kaspi, "iCloud")).toBe("Apple · $12.99 · iCloud");
+    expect(inboxNote(item({ merchant: "" }), kaspi, "такси")).toBe("такси");
+    expect(inboxNote(item(), kaspi, "   ")).toBe("MAGNUM");
+  });
   test("fmtInboxAmount без валюты — без символа", () => {
     expect(fmtInboxAmount(2500, null)).toBe("2 500");
     expect(fmtInboxAmount(2500, "KZT")).toBe("₸2 500");

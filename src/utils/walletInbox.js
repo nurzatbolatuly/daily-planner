@@ -27,10 +27,12 @@ export const isForeign = (item, account) => !!(account && item.currency && item.
 export const estimateCharged = (item, account, rates) =>
   roundTo(convertAmount(item.amount, item.currency, account.currency, rates), getPrecision(account.currency));
 
-// Заметка транзакции: продавец; у валютной покупки — ещё исходная сумма («Apple · $12.99»).
-export function inboxNote(item, account) {
+// Заметка транзакции: продавец; у валютной покупки — ещё исходная сумма; в конце — комментарий,
+// введённый при подтверждении («Apple · $12.99 · iCloud»). Продавец не заменяется: по нему ищут в истории.
+export function inboxNote(item, account, comment = "") {
   const parts = [item.merchant || ""];
   if (isForeign(item, account) && item.amount) parts.push(fmtM(item.amount, item.currency));
+  parts.push(comment.trim());
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -48,11 +50,11 @@ export function validateConfirm({ item, account, categoryId, amount, charged }) 
 }
 
 // Транзакция из покупки: всегда в валюте счёта; wallet_inbox_id закрывает покупку в БД (триггер v41).
-export function buildInboxTx({ id, item, account, categoryId, amount, charged }) {
+export function buildInboxTx({ id, item, account, categoryId, amount, charged, comment }) {
   const value = isForeign(item, account) ? Number(charged) : Number(amount);
   return {
     id, type: "expense", amount: value, currency: account.currency, category_id: categoryId,
-    account_id: account.id, date: localDate(item.occurred_at), note: inboxNote(item, account),
+    account_id: account.id, date: localDate(item.occurred_at), note: inboxNote(item, account, comment),
     wallet_inbox_id: item.id,
   };
 }
@@ -129,11 +131,12 @@ export function buildBulk(items, ctx, newId) {
 // «В общие расходы» (§6.3): данные покупки для формы счёта тусы / покупки Tricount. Транзакцию
 // создаёт сама форма (save_shared_entry), wallet_inbox_id закрывает покупку в той же транзакции БД.
 // Валютная покупка: сумма чека — в валюте покупки, accountAmount — сколько списалось со счёта.
-export function inboxSharePrefill({ item, account, categoryId, amount, charged }) {
+// Название записи — продавец + комментарий (исходная сумма там не нужна: сумма чека — отдельным полем).
+export function inboxSharePrefill({ item, account, categoryId, amount, charged, comment = "" }) {
   const foreign = isForeign(item, account);
   return {
     inboxId: item.id,
-    title: item.merchant || "",
+    title: [item.merchant || "", comment.trim()].filter(Boolean).join(" · "),
     date: localDate(item.occurred_at),
     currency: itemCurrency(item, account),
     amount: item.amount || (Number(amount) > 0 ? Number(amount) : null),

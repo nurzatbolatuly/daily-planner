@@ -29,6 +29,10 @@ describe("данные покупки для общих расходов", () =>
     expect(prefill()).toEqual({ inboxId: "in1", title: "Del Papa", date: "2026-11-24", currency: "KZT", amount: 29730,
       accountId: "kaspi", accountCurrency: "KZT", accountAmount: null, categoryId: "rest" });
   });
+  test("комментарий с карточки — в названии после продавца", () => {
+    expect(prefill({ comment: " ужин с Беком " }).title).toBe("Del Papa · ужин с Беком");
+    expect(prefill({ item: item({ merchant: "" }), comment: "ужин" }).title).toBe("ужин");
+  });
   test("валютная: чек в валюте покупки, списанное — отдельно", () => {
     const p = inboxSharePrefill({ item: item({ amount: 12.99, currency: "USD" }), account: kaspi, categoryId: "", amount: "", charged: "6600" });
     expect(p).toMatchObject({ currency: "USD", amount: 12.99, accountId: "kaspi", accountCurrency: "KZT", accountAmount: 6600 });

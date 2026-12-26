@@ -27,6 +27,17 @@ const sheet = (over = {}) => {
 const flush = () => act(() => Promise.resolve());
 
 describe("карточка покупки", () => {
+  test("комментарий: видно итоговую заметку, уходит в «Записать» и «Подробнее»", async () => {
+    const p = sheet();
+    fireEvent.change(screen.getByPlaceholderText("Необязательно"), { target: { value: "на неделю" } });
+    expect(screen.getByText("В заметке: MAGNUM · на неделю")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Подробнее"));
+    expect(p.onDetails).toHaveBeenCalledWith(expect.objectContaining({ note: "MAGNUM · на неделю" }));
+    fireEvent.click(screen.getByText("Записать"));
+    await flush();
+    expect(supaRpc).toHaveBeenCalledWith("save_tx", expect.objectContaining({
+      p_tx: expect.objectContaining({ note: "MAGNUM · на неделю" }) }));
+  });
   test("«Записать»: счёт и категория по подсказке, баланс, wallet_inbox_id", async () => {
     const p = sheet();
     fireEvent.click(screen.getByText("Записать"));
